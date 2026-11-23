@@ -531,7 +531,12 @@ function tourneyRows() {
 
 // ---- screens -------------------------------------------------------------------
 
-function onChallengeList() { return $('challenge-list-screen', PWD).length > 0; }
+// BBO's 2026-11 layout dropped <challenge-list-screen>: the list is now <challenge-list>
+// inside a "My challenges / Start a challenge" tab set. Either counts; the new one only
+// while visible (the "My challenges" tab is open).
+function onChallengeList() {
+	return $('challenge-list-screen', PWD).length > 0 || $('challenge-list:visible', PWD).length > 0;
+}
 function atTable() { return $('bridge-screen', PWD).is(':visible'); }
 function detailsPanel() { return $('challenge-details-panel:visible', PWD); }
 
@@ -594,8 +599,13 @@ function challengesNavButton() {
 //
 // Both tests are language-independent. The name-tag also contains a rank badge, so this
 // matches on "contains" rather than equality.
+//
+// Only VISIBLE rows of the list itself: with the 2026-11 layout the page held 53
+// <challenge-list-item>s (51 with a name-tag) while one challenge was on screen, so the first
+// match in the whole page could be a hidden row.
 function challengeRow(target) {
-	var rows = $('challenge-list-item', PWD);
+	var rows = $('challenge-list challenge-list-item:visible', PWD);
+	if (!rows.length) rows = $('challenge-list-screen challenge-list-item:visible', PWD);
 	if (target && !target.robot && target.opponent) {
 		return rows.filter(function () {
 			var tag = $('name-tag', this).text().replace(/\s+/g, ' ').trim().toLowerCase();
