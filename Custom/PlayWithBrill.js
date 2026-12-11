@@ -20,10 +20,13 @@ try {
 		// with played < 52 (e.g. one missed card during capture) as a claim.
 		claimDetected = true;
 		// Parse "<Dir>: I claim <N> more tricks. Contract <making|down> <±N>. Do you accept?"
-		var claimMatch = /\bI claim (\d+)\b/i.exec(panelText);
+		// ...or "<Dir>: I claim all the tricks. ..." (the rest of the hand): passed on as 'all'
+		// and turned into a count once the played cards are read (validateClaimWithServerInternal).
+		var claimMatch = /\bI claim (\d+|all)\b/i.exec(panelText);
 		var dirMatch = /^(North|South|East|West):/i.exec(panelText);
 		var resultMatch = /Contract (making|down)(?:\s*([+\-]?\d+))?/i.exec(panelText);
-		var tricksClaimed = claimMatch ? parseInt(claimMatch[1], 10) : null;
+		var tricksClaimed = !claimMatch ? null
+			: (/^all$/i.test(claimMatch[1]) ? 'all' : parseInt(claimMatch[1], 10));
 		var claimerDir = dirMatch ? dirMatch[1].charAt(0).toUpperCase() : null;
 		var resultKind = resultMatch ? resultMatch[1].toLowerCase() : null;
 		var resultDelta = resultMatch && resultMatch[2] ? parseInt(resultMatch[2], 10) : 0;
@@ -1778,6 +1781,12 @@ validateClaimWithServerInternal = function (panel, tricksClaimed, claimerDir, re
 		var dummyhand = deal["dummy"] || "";
 		var dealnumber = deal["number"];
 		var playedCardsXX = formatCardsPlayed(deal["played"] || []);
+		// "I claim all the tricks": every trick not yet won - the one in progress included.
+		if (tricksClaimed === 'all') {
+			tricksClaimed = 13 - Math.floor((deal["played"] || []).length / 4);
+			console.log(getNow(true) + " validateClaim 'all the tricks' = " + tricksClaimed +
+				" (" + (deal["played"] || []).length + " cards played)");
+		}
 		// Read all 4 hands from screen - BBO reveals all hands when an opponent claims, so the
 		// server can verify the claim against everyone's actual cards.
 		var allHands = getAllHands();
