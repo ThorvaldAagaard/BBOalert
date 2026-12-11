@@ -27,7 +27,22 @@ const path = require('path');
 const { checkShim } = require('./check-shim');
 
 const ROOT = path.resolve(__dirname, '..');
-const OUT = path.join(ROOT, 'TamperMonkey', 'PlayChallengeWithBrill.user.js');
+
+// Which play engine goes in. The lobby driver (challenges, daylongs, Bridge Master) is the same
+// for both; only the Custom/ script that bids and plays differs.
+//   node Scripts/build-challenge-userscript.js          -> PlayChallengeWithBrill.user.js
+//   node Scripts/build-challenge-userscript.js ben      -> PlayChallengeWithBEN.user.js
+// Each output has its own @name, so Tampermonkey keeps them as two separate scripts.
+const ENGINES = {
+	brill: { name: 'Brill', source: 'PlayWithBrill.js', out: 'PlayChallengeWithBrill.user.js' },
+	ben:   { name: 'BEN',   source: 'PlayWithBEN.js',   out: 'PlayChallengeWithBEN.user.js' },
+};
+const ENGINE = ENGINES[(process.argv[2] || 'brill').toLowerCase()];
+if (!ENGINE) {
+	console.error('unknown engine ' + process.argv[2] + ' - one of: ' + Object.keys(ENGINES).join(', '));
+	process.exit(2);
+}
+const OUT = path.join(ROOT, 'TamperMonkey', ENGINE.out);
 
 const VENDOR = ['globals.js', 'functions.js', 'BBO_DOM.js'];
 const VENDOR_AFTER = ['BBOobserverHandlers.js'];
@@ -62,8 +77,8 @@ function parseScripts(text) {
 	return { entries, dropped };
 }
 
-const brill = read('Custom', 'PlayWithBrill.js');
-const { entries, dropped } = parseScripts(brill);
+const engineText = read('Custom', ENGINE.source);
+const { entries, dropped } = parseScripts(engineText);
 const names = entries.map(e => e.split(',')[1].trim());
 
 // --------------------------------------------------------------- assemble
@@ -83,7 +98,7 @@ body += banner('TamperMonkey/src/lobby.js') + read('TamperMonkey', 'src', 'lobby
 // so assigning scriptList once at load is not enough, it gets wiped. Keep the parsed blocks
 // in their own constant and let the shim's setScriptList() restore from it; the lobby tick
 // re-checks, so the script survives every initGlobals.
-body += banner('generated: Custom/PlayWithBrill.js -> scriptList') +
+body += banner('generated: Custom/' + ENGINE.source + ' -> scriptList') +
 	'BRILL_SCRIPTS = ' + JSON.stringify(entries, null, 1) + ';\n' +
 	'setScriptList();\n' +
 	'console.log("[brill] " + scriptList.length + " script blocks loaded");\n';
@@ -100,23 +115,23 @@ body += banner('src/iframe/' + LAST + ' (self-starts - must be last)') +
 const jquery = read('src', 'jquery-3.5.1.min.js');
 
 const header = `// ==UserScript==
-// @name         Play BBO challenges with Brill
+// @name         Play BBO challenges with ${ENGINE.name}
 // @namespace    https://github.com/ThorvaldAagaard/BBOalert
-// @version      0.15.17
-// @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with Brill (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
+// @version      0.15.18
+// @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with ${ENGINE.name} (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
 // @match        *://www.bridgebase.com/v3/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
 //
-// GENERATED FILE - do not edit. Run: node Scripts/build-challenge-userscript.js
+// GENERATED FILE - do not edit. Run: node Scripts/build-challenge-userscript.js${ENGINE.name === 'Brill' ? '' : ' ' + ENGINE.name.toLowerCase()}
 //
 // BUMP @version IN Scripts/build-challenge-userscript.js WHEN YOU CHANGE ANYTHING.
 // Tampermonkey compares versions on update: reinstalling with an unchanged version can
 // leave the previously installed copy in place, which looks identical to "the fix did
 // not work".
 // Sources: src/iframe/*, TamperMonkey/src/shim.js, TamperMonkey/src/lobby.js,
-//          Custom/PlayWithBrill.js
+//          Custom/${ENGINE.source}
 //
 // @grant none keeps this in page context, the same reason CuebidsWithBrill.user.js needs it:
 // under a sandbox, \`window\` is a wrapper and the page's own globals are invisible.

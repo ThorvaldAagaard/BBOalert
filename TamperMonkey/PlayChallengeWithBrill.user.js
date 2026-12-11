@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Play BBO challenges with Brill
 // @namespace    https://github.com/ThorvaldAagaard/BBOalert
-// @version      0.15.17
+// @version      0.15.18
 // @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with Brill (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
 // @match        *://www.bridgebase.com/v3/*
 // @grant        none
@@ -3813,11 +3813,26 @@
 		dailyLookPending = null;
 	}
 
+	// BBO's Challenges screen has two tabs, "My challenges" (the list everything here reads) and
+	// "Start a challenge". The tab it opens on is remembered per browser profile, and a fresh profile
+	// opens on "Start a challenge": the list never showed, so the driver decided it was not on
+	// Challenges and clicked the nav button again every 25 s, for ever (a new Chrome profile driven
+	// unattended, 2026-12-11). Pick the first tab - by position, not by its label, so any language.
+	function openMyChallengesTab() {
+		if (onChallengeList() || !/\/challenges(\/|\?|$)/.test(pagePath())) return false;
+		var tab = $('ul.tab-list button[role=tab]:visible', PWD).first();
+		if (!tab.length || tab.attr('aria-selected') === 'true') return false;
+		lobbyLog('Challenges opened on another tab - switching to "' + norm(tab.text()) + '"');
+		tab[0].click();
+		return true;
+	}
+
 	// Nothing to play where we are. The challenge list is home - it is where new challenges
 	// show up - and the dailies are an errand from it: go when one may be open, come back when
 	// there is nothing left there.
 	function idleRoam() {
 		checkDailyArrival();
+		if (openMyChallengesTab()) return;
 		if (onChallengeList()) {
 			idleOffListSince = 0;
 			if (dailyLookDue()) lookAtDailies('no challenges to play');
