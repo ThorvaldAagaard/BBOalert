@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Play BBO challenges with BEN
 // @namespace    https://github.com/ThorvaldAagaard/BBOalert
-// @version      0.15.20
+// @version      0.15.22
 // @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with BEN (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
 // @match        *://www.bridgebase.com/v3/*
 // @grant        none
@@ -3396,6 +3396,14 @@
 	// selects that whole series and 'just declare' selects one tournament of it.
 	var DAYLONG_DEFAULT = ['ben & friends'];
 
+	// Besides names, the list takes three kinds of word (2026-12-18, for the unattended BBO
+	// accounts, which are meant to play every free daily BBO offers - the weekly and 2-3 day free
+	// events and the Sunday one open at set times under names we do not know in advance):
+	//   *free      any INDIVIDUAL row on the list whose entry column is "Free", "Play" or
+	//              "Registered" with no BB$ in it
+	//   *premium   also rows marked "Premium" (only for an account that has Premium)
+	//   -text      never a row whose text holds "text", whatever else matches it
+	// A BB$ row is never entered, and a pairs or teams row never by a wildcard.
 	function daylongPatterns() {
 		var raw = localStorage.getItem('BRILL_DAYLONGS');
 		if (raw === null) return DAYLONG_DEFAULT.slice();
@@ -3403,6 +3411,20 @@
 			.map(function (s) { return s.trim().toLowerCase(); })
 			.filter(function (s) { return s.length > 0; });
 	}
+
+	function daylongNames() {
+		return daylongPatterns().filter(function (p) { return p.charAt(0) !== '*' && p.charAt(0) !== '-'; });
+	}
+
+	function daylongExcluded(lowerText) {
+		var pats = daylongPatterns();
+		for (var i = 0; i < pats.length; i++) {
+			if (pats[i].charAt(0) === '-' && pats[i].length > 1 && lowerText.indexOf(pats[i].slice(1)) !== -1) return pats[i];
+		}
+		return null;
+	}
+
+	function daylongWild(word) { return daylongPatterns().indexOf(word) !== -1; }
 
 	// A challenge row carries the c_challenge_* / c_challenger fields; anything else in the
 	// tlist is a tournament. Asked positively ("does this look like a challenge?") rather than
@@ -3412,8 +3434,9 @@
 	}
 
 	function matchesDaylong(d) {
-		var pats = daylongPatterns();
+		var pats = daylongNames();
 		var hay = ((d.title || '') + ' ' + (d.host || '')).toLowerCase();
+		if (daylongExcluded(hay)) return null;
 		for (var i = 0; i < pats.length; i++) {
 			if (hay.indexOf(pats[i]) !== -1) return pats[i];
 		}
@@ -3671,9 +3694,27 @@
 	// ancestor that also contains a title I want" is true of any table-ish layout. Bounded on
 	// both sides - six levels up, and a text length that still looks like one row rather than
 	// the whole table.
+	// A wildcard row (*free / *premium) has no name to climb to, so the row is the first ancestor
+	// holding the board-count subtitle ("8 boards, Ind., MPs"), which every tournament row has.
+	// What it may cost is read from the text after its "Play now": the entry column.
+	var ROW_SUBTITLE = /\d+ boards?,/i;
+
+	function wildcardAccepts(rowText, label) {
+		if (!/\bInd\./.test(rowText)) return null;                  // pairs/teams need a partner
+		var lower = rowText.toLowerCase();
+		if (/bb\$/.test(lower)) return null;
+		// The entry column also holds the row's hidden "Play" button, so it reads "FreePlay",
+		// "PremiumPlay", "Registered" or "Play": match how it starts.
+		var fee = norm(lower.slice(lower.lastIndexOf(label) + label.length));
+		if (/^(free|play|registered)/.test(fee) && daylongWild('*free')) return '*free';
+		if (/^premium/.test(fee) && daylongWild('*premium')) return '*premium';
+		return null;
+	}
+
 	function scanDaylongRows() {
-		var pats = daylongPatterns();
-		if (!pats.length) return [];
+		var pats = daylongNames();
+		var wild = daylongWild('*free') || daylongWild('*premium');
+		if (!pats.length && !wild) return [];
 
 		var override = localStorage.getItem('BRILL_PLAY_NOW_LABEL');
 		var labels = override ? [override.toLowerCase()] : PLAY_NOW_LABELS;
@@ -3702,19 +3743,48 @@
 					if (lower.indexOf(pats[j]) !== -1) { pattern = pats[j]; break; }
 				}
 				if (pattern) { row = node; rowText = text; break; }
+				if (wild && ROW_SUBTITLE.test(text)) {
+					pattern = wildcardAccepts(text, label);
+					if (pattern) { row = node; rowText = text; }
+					break;                                  // the row, wanted or not: climb no further
+				}
 			}
 			if (!row) return;
 
 			if (/BB\$/.test(rowText)) return;               // priced in BB$ - never, allowlist or not
 			if (/\bFull\b/i.test(rowText)) return;
+			if (daylongExcluded(rowText.toLowerCase())) return;
 
 			// The row text arrives with no separators at all - "LorserkerBen & Friends Daily -
 			// 2026-09-048 boards, Ind., MPs 280 Play now Registered" - and the entry count in the
 			// middle of it moves as people join, so the whole string is useless as a key: the
 			// cooldown and the miss counter would reset every time someone else registered. These
 			// titles end in the date, so cut there.
-			var dated = rowText.match(/^(.*?\d{4}-\d{2}-\d{2})/);
-			var title = dated ? norm(dated[1]) : norm(rowText.split('\u2022')[0]).slice(0, 60);
+			// A title with no ISO date ("Rob Barrington's Weekend Game", "Free Just Declare Daylong (MP) -
+			// Dec 18") is keyed by its own title element, the innermost one holding the allowlisted
+			// name. The first 60 characters of the row were the key before, and a row with no
+			// description reaches its entry count inside them ("...Weekend Game8 boards, Ind., MPs39"),
+			// so the key, the cooldown and the finished-daily guard reset whenever someone joined.
+			var dated = rowText.match(/^(.*?\d{4}-\d{2}-\d{2})/), title;
+			if (dated) title = norm(dated[1]);
+			else {
+				var titleEl = $(), leaves = row.find('*').filter(function () { return !this.children.length; });
+				if (pattern.charAt(0) !== '*') {
+					titleEl = leaves.filter(function () {
+						return norm($(this).text()).toLowerCase().indexOf(pattern) !== -1;
+					}).first();
+				} else {
+					// No name to look for: the longest text before the "8 boards, ..." subtitle. The
+					// host badge ("BBO", "nycpro") is shorter; the description comes after it.
+					var best = '';
+					leaves.each(function () {
+						var t = norm($(this).text());
+						if (ROW_SUBTITLE.test(t)) return false;
+						if (t.length > best.length) { best = t; titleEl = $(this); }
+					});
+				}
+				title = titleEl.length ? norm(titleEl.text()) : norm(rowText.split('\u2022')[0]).slice(0, 60);
+			}
 			var tid = 'dom:' + title.toLowerCase();
 			if (seen[tid]) return;
 			seen[tid] = true;
@@ -3977,6 +4047,8 @@
 	// that never reached a table. Three of those and the tournament is done for the next hour,
 	// which is what stops a completed daily from being re-entered every minute all day.
 	var lastDaylongTid = null;
+	var lastDaylongTitle = null;     // lower-case title of a wildcard row just clicked (see playFromDetails)
+	var lastDaylongAt = 0;
 	var daylongMisses = {};
 	var DAYLONG_MAX_MISSES = 3;
 	var DAYLONG_DONE_COOLDOWN = 3600000;
@@ -4060,8 +4132,8 @@
 	var detailsGaveUp = null;        // the details page we already gave up on - don't wait again
 
 	function playFromDetails() {
-		var pats = daylongPatterns();
-		if (!pats.length) return;
+		var pats = daylongNames();
+		if (!pats.length && !daylongWild('*free') && !daylongWild('*premium')) return;
 
 		var text = '';
 		try { text = norm($('body', PWD).text()).toLowerCase(); } catch (e) { }
@@ -4069,6 +4141,11 @@
 		for (var i = 0; i < pats.length; i++) {
 			if (text.indexOf(pats[i]) !== -1) { pat = pats[i]; break; }
 		}
+		// A row taken by *free / *premium has no name in the list, so the page has to show the
+		// title of the row we clicked a moment ago - which also keeps PLAY unpressed on a details
+		// page someone opened by hand for something the wildcard would not have taken.
+		if (!pat && lastDaylongTitle && Date.now() - lastDaylongAt < 120000 &&
+			text.indexOf(lastDaylongTitle) !== -1) pat = lastDaylongTitle;
 
 		var msg;
 		if (!pat) {
@@ -5769,6 +5846,8 @@
 			(misses ? ' (attempt ' + (misses + 1) + ')' : ''));
 		daylongMisses[target.tid] = misses + 1;
 		lastDaylongTid = target.tid;
+		lastDaylongTitle = target.pattern && target.pattern.charAt(0) === '*' ? target.title.toLowerCase() : null;
+		lastDaylongAt = Date.now();
 		(link.closest('button, a, [role="button"]')[0] || link[0]).click();
 		domScan.at = 0;
 		lobbyCooldown[target.tid] = Date.now() + LOBBY.cooldown;
