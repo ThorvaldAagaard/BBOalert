@@ -833,13 +833,39 @@ function lookAtDailies(why) {
 	setTimeout(function () { lobbyBusy = false; }, LOBBY.settle * 2);
 }
 
+// The address alone proves nothing. /v3/app/lv/tournaments-lobby takes the pushState and leaves
+// BBO on the home lobby, and with only the path compared that passed as "arrived" every 10
+// minutes: from 2026-12-12 the unattended runner logged "checking the dailies" and "nothing left
+// to play here" for a week and entered no daily. A tournament list has a "Play now" on every
+// open row, ours played or not, so a screen with none anywhere is not the list. Give a slow list
+// ARRIVE_MS * 3 to render before saying so; a row the scanner takes ends the look at once
+// (rememberDailyList).
+function anyPlayNowOnScreen() {
+	var override = localStorage.getItem('BRILL_PLAY_NOW_LABEL');
+	var labels = override ? [override.toLowerCase()] : PLAY_NOW_LABELS;
+	var found = false;
+	$('*:visible', PWD).each(function () {
+		if (this.children && this.children.length) return;
+		if (labels.indexOf(norm($(this).text()).toLowerCase()) !== -1) { found = true; return false; }
+	});
+	return found;
+}
+
 function checkDailyArrival() {
-	if (!dailyLookPending || Date.now() - dailyLookPending.at < ARRIVE_MS) return;
+	if (!dailyLookPending) return;
+	var age = Date.now() - dailyLookPending.at;
+	if (age < ARRIVE_MS) return;
 	var here = pagePath();
 	if (here !== dailyLookPending.url) {
 		dailyUrlBroken = true;
 		lobbyLog('went for the dailies at ' + dailyLookPending.url + ' but ended up on ' + here +
 			' - not trying that again this session; open the tournament list by hand');
+	} else if (!anyPlayNowOnScreen()) {
+		if (age < ARRIVE_MS * 3) return;
+		dailyUrlBroken = true;
+		lobbyLog('went for the dailies at ' + dailyLookPending.url + ' and the address took, but no ' +
+			'tournament list is on screen (no "Play now" anywhere) - not trying that again this ' +
+			'session; open the tournament list by hand once and I will remember where it is');
 	}
 	dailyLookPending = null;
 }
@@ -874,6 +900,9 @@ function idleRoam() {
 		}
 		return;
 	}
+	// Still judging whether the dailies look arrived: stay put until checkDailyArrival decides,
+	// or leaving at IDLE_DWELL_MS would be reported as "ended up on" the challenge list.
+	if (dailyLookPending && pagePath() === dailyLookPending.url) return;
 	if (!idleOffListSince) { idleOffListSince = Date.now(); return; }
 	if (Date.now() - idleOffListSince < IDLE_DWELL_MS) return;
 	idleOffListSince = 0;
