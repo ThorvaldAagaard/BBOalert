@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Play BBO challenges with Brill
 // @namespace    https://github.com/ThorvaldAagaard/BBOalert
-// @version      0.15.19
+// @version      0.15.20
 // @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with Brill (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
 // @match        *://www.bridgebase.com/v3/*
 // @grant        none
@@ -3756,9 +3756,13 @@
 		try { return PWD.location.pathname + PWD.location.search; } catch (e) { return ''; }
 	}
 
+	// Where BBO's "Free Tournaments" list is. Known since 2026-12-18, so no profile has to be shown
+	// it by hand any more; a learned BRILL_DAYLONG_LIST_URL still wins if BBO ever moves it.
+	var DAILY_LIST_PATH = '/v3/app/lv/tournaments-lobby';
+
 	function dailyListUrl() {
 		if (dailyUrlBroken) return null;
-		try { return localStorage.getItem('BRILL_DAYLONG_LIST_URL') || null; } catch (e) { return null; }
+		try { return localStorage.getItem('BRILL_DAYLONG_LIST_URL') || DAILY_LIST_PATH; } catch (e) { return DAILY_LIST_PATH; }
 	}
 
 	function rememberDailyList(rows) {
@@ -3791,21 +3795,82 @@
 		return since >= DAILY_LOOK_MS;
 	}
 
-	function lookAtDailies(why) {
-		var url = dailyListUrl();
-		lobbyLog(why + ' - checking the dailies (' + url + ')');
-		lastDailyLook = Date.now();
-		dailyLookPending = { at: Date.now(), url: url };
+	// The list has an address but cannot be reached BY it. A pushState to
+	// /v3/app/lv/tournaments-lobby, and a full load of it, both leave BBO on the home lobby: the
+	// app shows the list only when it was picked from its menu. So walk the way a person does, one
+	// click per tick: home -> "Tournaments (Competitive)" (/v3/app/lv/competitive) -> "Free
+	// Tournaments". Checked on .51 in the runner's profile, 2026-12-18. From 2026-12-12 to 12-17 the
+	// pushState was all there was, and the unattended accounts entered no daily at all.
+	var FREE_TOURNAMENT_LABELS = ['Free Tournaments'];
+	var ROUTE_MS = 45000;            // the whole walk; past this it has failed
+	var dailyRoute = null;           // {at, step} while walking to the list
+
+	function navButtonLabelled(labels) {
+		var override = localStorage.getItem('BRILL_FREE_TOURNAMENTS_LABEL');
+		if (override) labels = [override];
+		return $('button.bbo-phx-navigation:visible', PWD).filter(function () {
+			return labels.indexOf(norm($(this).text())) !== -1;
+		}).first();
+	}
+
+	// The list page has no navigation buttons, so "back to Challenges" needs home first. The
+	// header's second icon button is the house (the first is Back); the address is the fallback,
+	// and a pushState to it does show home.
+	function goHome(why) {
+		lobbyLog(why + ' - going to the home lobby');
 		lastLobbyLog = '';
 		lobbyBusy = true;
-		try { gotoPath(url); } catch (e) { lobbyLog('navigation failed: ' + (e && e.message)); }
+		var icons = $('button.bbo-phx-button.icon:visible', PWD);
+		if (icons.length >= 2) icons[1].click();
+		else { try { gotoPath('/v3/app/lv'); } catch (e) { lobbyLog('navigation failed: ' + (e && e.message)); } }
 		setTimeout(function () { lobbyBusy = false; }, LOBBY.settle * 2);
 	}
 
-	// The address alone proves nothing. /v3/app/lv/tournaments-lobby takes the pushState and leaves
-	// BBO on the home lobby, and with only the path compared that passed as "arrived" every 10
-	// minutes: from 2026-12-12 the unattended runner logged "checking the dailies" and "nothing left
-	// to play here" for a week and entered no daily. A tournament list has a "Play now" on every
+	function lookAtDailies(why) {
+		lobbyLog(why + ' - checking the dailies (home > Tournaments > Free Tournaments)');
+		lastDailyLook = Date.now();
+		dailyRoute = { at: Date.now(), step: '' };
+		lastLobbyLog = '';
+		advanceDailyRoute();
+	}
+
+	// One step of the walk. Returns true while the walk is still under way.
+	function advanceDailyRoute() {
+		if (!dailyRoute) return false;
+		var here = pagePath();
+		if (Date.now() - dailyRoute.at > ROUTE_MS) {
+			dailyUrlBroken = true;
+			lobbyLog('could not reach the dailies list in ' + (ROUTE_MS / 1000) + ' s - last step "' +
+				dailyRoute.step + '", now on ' + here + ' - not trying again this session');
+			dailyRoute = null;
+			return false;
+		}
+		var step = '', el = null;
+		var free = navButtonLabelled(FREE_TOURNAMENT_LABELS);
+		if (free.length) { step = 'Free Tournaments'; el = free[0]; }
+		else if (/\/competitive(\/|\?|$)/.test(here)) return true;        // the menu is still rendering
+		else {
+			var tile = daylongNavButton().filter(':visible');
+			if (tile.length) { step = norm(tile.text()); el = tile[0]; }
+		}
+		if (!el) {
+			if (dailyRoute.step !== 'home') { dailyRoute.step = 'home'; goHome('on the way to the dailies'); }
+			return true;
+		}
+		dailyRoute.step = step;
+		lobbyBusy = true;
+		el.click();
+		if (step === 'Free Tournaments') {
+			// The last click: from here it is the arrival check's call.
+			dailyRoute = null;
+			dailyLookPending = { at: Date.now(), url: dailyListUrl() || DAILY_LIST_PATH };
+		}
+		setTimeout(function () { lobbyBusy = false; }, LOBBY.settle * 2);
+		return true;
+	}
+
+	// The address alone proves nothing: /v3/app/lv/tournaments-lobby can be in the address bar with
+	// the home lobby on screen (see advanceDailyRoute). A tournament list has a "Play now" on every
 	// open row, ours played or not, so a screen with none anywhere is not the list. Give a slow list
 	// ARRIVE_MS * 3 to render before saying so; a row the scanner takes ends the look at once
 	// (rememberDailyList).
@@ -3833,8 +3898,7 @@
 			if (age < ARRIVE_MS * 3) return;
 			dailyUrlBroken = true;
 			lobbyLog('went for the dailies at ' + dailyLookPending.url + ' and the address took, but no ' +
-				'tournament list is on screen (no "Play now" anywhere) - not trying that again this ' +
-				'session; open the tournament list by hand once and I will remember where it is');
+				'tournament list is on screen (no "Play now" anywhere) - not trying again this session');
 		}
 		dailyLookPending = null;
 	}
@@ -3857,6 +3921,7 @@
 	// show up - and the dailies are an errand from it: go when one may be open, come back when
 	// there is nothing left there.
 	function idleRoam() {
+		if (advanceDailyRoute()) return;
 		checkDailyArrival();
 		if (openMyChallengesTab()) return;
 		if (onChallengeList()) {
@@ -3886,7 +3951,7 @@
 		if (pagePath() === dailyListUrl() && !domScan.rows.length) knownDailies = {};
 
 		var nav = challengesNavButton();
-		if (!nav.length) return;
+		if (!nav.length) { goHome('nothing left to play here, and no Challenges button on this screen'); return; }
 		lobbyLog('nothing left to play here - back to Challenges');
 		lastLobbyLog = '';
 		lobbyBusy = true;

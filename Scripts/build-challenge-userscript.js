@@ -117,7 +117,7 @@ const jquery = read('src', 'jquery-3.5.1.min.js');
 const header = `// ==UserScript==
 // @name         Play BBO challenges with ${ENGINE.name}
 // @namespace    https://github.com/ThorvaldAagaard/BBOalert
-// @version      0.15.19
+// @version      0.15.20
 // @description  Plays BBO challenges, allowlisted daylong tournaments and Bridge Master with ${ENGINE.name} (robot challenges by default; humans opt-in). Standalone - no BBOalert extension needed.
 // @match        *://www.bridgebase.com/v3/*
 // @grant        none
